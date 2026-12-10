@@ -23,15 +23,28 @@ static class Program
     static ToolStripMenuItem favItem = null!;
     static ToolStripMenuItem blockItem = null!;
     static bool busy;
+    static bool updating;
     static bool exiting;
     static int intervalMin;   // 0 = tắt tự động
     static readonly SemaphoreSlim HistoryLock = new(1, 1);
+    static readonly CancellationTokenSource ExitCts = new();
 
     [STAThread]
     static void Main()
     {
-        using var mutex = new Mutex(true, "WallShuffle_single", out bool first);
-        if (!first) return;
+        var mutex = new Mutex(true, "WallShuffle_single", out bool first);
+        if (!first) { mutex.Dispose(); return; }
+        bool ownsMutex = true;
+        bool ReleaseAppMutex()
+        {
+            if (!ownsMutex) return false;
+            try { mutex.ReleaseMutex(); } catch { }
+            ownsMutex = false;
+            mutex.Dispose();
+            return true;
+        }
+        UpdateService.CleanupOldBinary(Environment.ProcessPath!);
+
         ApplicationConfiguration.Initialize();
         Directory.CreateDirectory(Dir);
         Directory.CreateDirectory(FavDir);
@@ -91,12 +104,12 @@ static class Program
         onStart.Click += (_, _) => { bool v = !onStart.Checked; SetBoolCfg("ChangeOnStart", v); onStart.Checked = v; };
         opts.DropDownItems.Add(onStart);
 
-        var hotkeyMenu = new ToolStripMenuItem("Phím tắt (Ctrl+Alt+W)") { Checked = hotkeyActive };
+        var hotkeyMenu = new ToolStripMenuItem("Phím tắt (Ctrl+Alt+T)") { Checked = hotkeyActive };
         hotkeyMenu.Click += (_, _) =>
         {
             bool target = !hotkeyMenu.Checked;
             if (hotkeyWin.TrySetEnabled(target)) { SetBoolCfg("Hotkey", target); hotkeyMenu.Checked = target; }
-            else tray.ShowBalloonTip(2500, "WallShuffle", "Không đăng ký được phím tắt Ctrl+Alt+W (đang bị ứng dụng khác dùng).", ToolTipIcon.Warning);
+            else tray.ShowBalloonTip(2500, "WallShuffle", "Không đăng ký được phím tắt Ctrl+Alt+T (đang bị ứng dụng khác dùng).", ToolTipIcon.Warning);
         };
         opts.DropDownItems.Add(hotkeyMenu);
 
@@ -114,6 +127,7 @@ static class Program
 
         opts.DropDownItems.Add(new ToolStripSeparator());
         opts.DropDownItems.Add("Chọn thư mục cá nhân...", null, (_, _) => PickLocalDir());
+        opts.DropDownItems.Add("Kiểm tra cập nhật", null, async (_, _) => await CheckUpdateAsync(manual: true, ReleaseAppMutex));
         menu.Items.Add(opts);
 
         var startup = new ToolStripMenuItem("Chạy cùng Windows") { Checked = GetStartup() };
@@ -122,7 +136,7 @@ static class Program
 
         menu.Items.Add("Mở thư mục ảnh", null, (_, _) => { Directory.CreateDirectory(Dir); System.Diagnostics.Process.Start("explorer.exe", Dir); });
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Thoát", null, (_, _) => { exiting = true; tray.Visible = false; timer.Stop(); Application.Exit(); });
+        menu.Items.Add("Thoát", null, (_, _) => { exiting = true; ExitCts.Cancel(); tray.Visible = false; timer.Stop(); Application.Exit(); });
 
         tray = new NotifyIcon { Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!) ?? SystemIcons.Application, Text = "WallShuffle", ContextMenuStrip = menu, Visible = true };
         tray.MouseClick += async (_, e) => { if (e.Button == MouseButtons.Left) await Change(Source.Any); };
@@ -147,13 +161,69 @@ static class Program
             Application.Idle += OnFirstIdle;
         }
 
+        var startupUpdateTimer = new System.Windows.Forms.Timer { Interval = 5000 };
+        startupUpdateTimer.Tick += async (_, _) =>
+        {
+            startupUpdateTimer.Stop();
+            startupUpdateTimer.Dispose();
+            await CheckUpdateAsync(manual: false, ReleaseAppMutex);
+        };
+        startupUpdateTimer.Start();
+
+        var periodicUpdateTimer = new System.Windows.Forms.Timer { Interval = 6 * 60 * 60 * 1000 };
+        periodicUpdateTimer.Tick += async (_, _) => await CheckUpdateAsync(manual: false, ReleaseAppMutex);
+        periodicUpdateTimer.Start();
+
         Application.Run();
+        ExitCts.Cancel();
+        startupUpdateTimer.Dispose();
+        periodicUpdateTimer.Dispose();
         widget.Dispose();
         hotkeyWin.Dispose();
         timer.Dispose();
         menu.Dispose();
         tray.Dispose();
+        ReleaseAppMutex();
+        ExitCts.Dispose();
     }
+
+    static async Task CheckUpdateAsync(bool manual, Func<bool> releaseMutex)
+    {
+        if (updating || exiting) return;
+        if (!string.Equals(Path.GetFileName(Environment.ProcessPath), "WallShuffle.exe", StringComparison.OrdinalIgnoreCase))
+        {
+            if (manual) tray.ShowBalloonTip(2500, "WallShuffle", "Chỉ hỗ trợ tự cập nhật khi chạy từ WallShuffle.exe.", ToolTipIcon.Info);
+            return;
+        }
+        updating = true;
+        try
+        {
+            bool applied = await UpdateService.CheckAndApplySilentAsync(
+                () =>
+                {
+                    exiting = true;
+                    tray.Visible = false;
+                    timer.Stop();
+                    hotkeyWin.TrySetEnabled(false);
+                },
+                releaseMutex,
+                () => Application.Exit(),
+                msg => { if (!exiting) tray.ShowBalloonTip(2000, "WallShuffle", msg, ToolTipIcon.Info); },
+                ExitCts.Token);
+            if (!applied && manual && !exiting)
+                tray.ShowBalloonTip(2000, "WallShuffle", $"Đang ở bản mới nhất ({UpdateService.CurrentVersion}).", ToolTipIcon.Info);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            if (manual && !exiting)
+                tray.ShowBalloonTip(2500, "WallShuffle", "Lỗi kiểm tra cập nhật: " + ex.Message, ToolTipIcon.Warning);
+        }
+        finally { updating = false; }
+    }
+
+    static bool IsLowSpecMachine() =>
+        Environment.ProcessorCount < 8 || GC.GetGCMemoryInfo().TotalAvailableMemoryBytes < 15L * 1024 * 1024 * 1024;
 
     static bool ShouldSmartPause()
     {
@@ -163,7 +233,8 @@ static class Program
              ps.BatteryChargeStatus.HasFlag(BatteryChargeStatus.Critical) ||
              ps.BatteryLifePercent is >= 0f and < 0.20f))
             return true;
-        return Native.IsFullscreenOrBusy();
+        // Chỉ tạm dừng khi toàn màn hình nếu máy cấu hình yếu (< 8 luồng hoặc < 16 GB RAM).
+        return IsLowSpecMachine() && Native.IsFullscreenOrBusy();
     }
 
     static bool PickLocalDir()

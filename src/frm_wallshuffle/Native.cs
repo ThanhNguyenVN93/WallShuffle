@@ -30,7 +30,7 @@ static class Native
         const uint MOD_ALT = 0x0001;
         const uint MOD_CONTROL = 0x0002;
         const uint MOD_NOREPEAT = 0x4000;
-        const uint VK_W = 0x57;
+        const uint VK_T = 0x54;
 
         readonly Action onHotkey;
         bool registered;
@@ -46,7 +46,7 @@ static class Native
             if (enable == registered) return true;
             if (enable)
             {
-                registered = RegisterHotKey(Handle, HotkeyId, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_W);
+                registered = RegisterHotKey(Handle, HotkeyId, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_T);
                 return registered;
             }
             UnregisterHotKey(Handle, HotkeyId);

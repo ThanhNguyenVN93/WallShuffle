@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>WallShuffle</AssemblyName>
     <Product>WallShuffle</Product>
-    <Version>1.0.2</Version>
+    <Version>1.0.3</Version>
     <Description>WallShuffle - Doi hinh nen Windows tu Bing/Picsum</Description>
     <ApplicationIcon>Resources\app.ico</ApplicationIcon>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
