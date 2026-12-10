@@ -69,9 +69,10 @@ static class Program
         };
         int savedInterval = LoadInterval();
 
-        hotkeyWin = new Native.HotkeyWindow(async () => await Change(Source.Any));
+        hotkeyWin = new Native.HotkeyWindow(async () => await Change(Source.Any), ShowInfoPopup);
         bool hotkeyWanted = GetBoolCfg("Hotkey", true);
-        bool hotkeyActive = hotkeyWin.TrySetEnabled(hotkeyWanted);
+        hotkeyWin.TrySetEnabled(hotkeyWanted);
+        bool hotkeyActive = hotkeyWin.ChangeRegistered || hotkeyWin.InfoRegistered;
 
         var menu = new ContextMenuStrip();
         menu.Items.Add("Ảnh Bing mới", null, async (_, _) => await Change(Source.Bing));
@@ -87,7 +88,9 @@ static class Program
         menu.Items.Add("Bất kỳ nguồn nào", null, async (_, _) => await Change(Source.Any));
         menu.Items.Add(new ToolStripSeparator());
 
-        infoItem = new ToolStripMenuItem("? Thông tin ảnh hiện tại") { Enabled = false };
+        menu.Items.Add("? Thẻ thông tin ảnh (Ctrl+Alt+I)", null, (_, _) => ShowInfoPopup());
+
+        infoItem = new ToolStripMenuItem("↗ Mở nguồn ảnh") { Enabled = false };
         infoItem.Click += (_, _) => OpenInfo();
         menu.Items.Add(infoItem);
 
@@ -115,12 +118,23 @@ static class Program
         onStart.Click += (_, _) => { bool v = !onStart.Checked; SetBoolCfg("ChangeOnStart", v); onStart.Checked = v; };
         opts.DropDownItems.Add(onStart);
 
-        var hotkeyMenu = new ToolStripMenuItem("Phím tắt (Ctrl+Alt+T)") { Checked = hotkeyActive };
+        var hotkeyMenu = new ToolStripMenuItem("Phím tắt (Ctrl+Alt+T / Ctrl+Alt+I)") { Checked = hotkeyActive };
         hotkeyMenu.Click += (_, _) =>
         {
             bool target = !hotkeyMenu.Checked;
-            if (hotkeyWin.TrySetEnabled(target)) { SetBoolCfg("Hotkey", target); hotkeyMenu.Checked = target; }
-            else tray.ShowBalloonTip(2500, "WallShuffle", "Không đăng ký được phím tắt Ctrl+Alt+T (đang bị ứng dụng khác dùng).", ToolTipIcon.Warning);
+            if (hotkeyWin.TrySetEnabled(target))
+            {
+                SetBoolCfg("Hotkey", target);
+                hotkeyMenu.Checked = target;
+            }
+            else
+            {
+                SetBoolCfg("Hotkey", target);
+                hotkeyMenu.Checked = hotkeyWin.ChangeRegistered || hotkeyWin.InfoRegistered;
+                var failed = (!hotkeyWin.ChangeRegistered && !hotkeyWin.InfoRegistered) ? "Ctrl+Alt+T và Ctrl+Alt+I"
+                    : !hotkeyWin.ChangeRegistered ? "Ctrl+Alt+T" : "Ctrl+Alt+I";
+                tray.ShowBalloonTip(2500, "WallShuffle", $"Không đăng ký được phím tắt {failed} (đang bị ứng dụng khác dùng).", ToolTipIcon.Warning);
+            }
         };
         opts.DropDownItems.Add(hotkeyMenu);
 
@@ -236,7 +250,8 @@ static class Program
                 + $"Phiên bản: v{UpdateService.CurrentVersion}\n"
                 + "Tác giả: ThanhNguyenVN93\n"
                 + "Nguồn ảnh: Bing, Picsum, NASA APOD, Wikimedia POTD, Yêu thích & Thư mục cá nhân\n"
-                + "Phím tắt đổi nhanh: Ctrl + Alt + T";
+                + "Phím tắt đổi nhanh: Ctrl + Alt + T\n"
+                + "Phím tắt thẻ thông tin (?): Ctrl + Alt + I";
         MessageBox.Show(msg, "Giới thiệu WallShuffle", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
@@ -310,7 +325,7 @@ static class Program
         favItem.Enabled = i?.File != null && File.Exists(i.File) &&
             !string.Equals(Path.GetDirectoryName(Path.GetFullPath(i.File)), Path.GetFullPath(FavDir), StringComparison.OrdinalIgnoreCase);
         blockItem.Enabled = i != null && (!string.IsNullOrEmpty(i.Id) || (i.File != null && File.Exists(i.File)));
-        infoItem.Text = i == null ? "? Thông tin ảnh hiện tại" : "? " + Trunc(string.IsNullOrEmpty(i.Title) ? "Thông tin ảnh" : i.Title, 40);
+        infoItem.Text = i == null ? "↗ Mở nguồn ảnh" : "↗ " + Trunc(string.IsNullOrEmpty(i.Title) ? "Mở nguồn ảnh" : i.Title, 40);
         infoItem.ToolTipText = i?.Desc ?? "";
         tray.Text = i == null || string.IsNullOrEmpty(i.Title) ? "WallShuffle" : Trunc(i.Title, 60);
         widget.UpdateInfo(i?.Title ?? "WallShuffle", i?.Desc ?? "", infoItem.Enabled, favItem.Enabled, blockItem.Enabled);
@@ -318,6 +333,16 @@ static class Program
     }
     static string Trunc(string? t, int n) => string.IsNullOrEmpty(t) ? "" : (t!.Length <= n ? t : t.Substring(0, n - 1) + "…");
     static bool IsHttpUrl(string? url) => Uri.TryCreate(url, UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttp || u.Scheme == Uri.UriSchemeHttps);
+
+    static void ShowInfoPopup()
+    {
+        if (GetBoolCfg("ShowWidget", true))
+        {
+            if (!widget.Visible) widget.Show();
+            widget.BringToFront();
+        }
+        widget.TogglePopup();
+    }
 
     static void OpenInfo()
     {

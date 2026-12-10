@@ -162,9 +162,10 @@ sealed class DesktopWidget : Form
 
     static int Clamp(int v, int min, int max) => v < min ? min : (v > max ? max : v);
 
-    void TogglePopup()
+    public void TogglePopup()
     {
         if (popup.Visible) { popup.Hide(); return; }
+        if (!IsVisibleOnAnyScreen(Location)) SnapToDefaultCorner();
         popup.SetContent(curTitle, curDesc, curHasLink, curCanFav, curCanBlock);
         var wa = Screen.FromPoint(Location).WorkingArea;
         int x = Clamp(Left + Width - popup.Width, wa.Left + 8, Math.Max(wa.Left + 8, wa.Right - popup.Width - 8));

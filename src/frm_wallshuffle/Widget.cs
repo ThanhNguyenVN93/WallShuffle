@@ -161,9 +161,10 @@ sealed class DesktopWidget : Form
         base.OnMouseUp(e);
     }
 
-    void TogglePopup()
+    public void TogglePopup()
     {
         if (popup.Visible) { popup.Hide(); return; }
+        if (!IsVisibleOnAnyScreen(Location)) SnapToDefaultCorner();
         popup.SetContent(curTitle, curDesc, curHasLink, curCanFav, curCanBlock);
         var wa = Screen.FromPoint(Location).WorkingArea;
         int x = Math.Clamp(Left + Width - popup.Width, wa.Left + 8, wa.Right - popup.Width - 8);

@@ -77,42 +77,55 @@ static class Native
     {
         const int WM_HOTKEY = 0x0312;
         const int HotkeyId = 1;
+        const int InfoHotkeyId = 2;
         const uint MOD_ALT = 0x0001;
         const uint MOD_CONTROL = 0x0002;
         const uint MOD_NOREPEAT = 0x4000;
         const uint VK_T = 0x54;
+        const uint VK_I = 0x49;
 
         readonly Action onHotkey;
-        bool registered;
+        readonly Action onInfoHotkey;
+        bool regChange;
+        bool regInfo;
 
-        public HotkeyWindow(Action onHotkey)
+        public bool ChangeRegistered => regChange;
+        public bool InfoRegistered => regInfo;
+
+        public HotkeyWindow(Action onHotkey, Action onInfoHotkey)
         {
             this.onHotkey = onHotkey;
+            this.onInfoHotkey = onInfoHotkey;
             CreateHandle(new CreateParams());
         }
 
         public bool TrySetEnabled(bool enable)
         {
-            if (enable == registered) return true;
             if (enable)
             {
-                registered = RegisterHotKey(Handle, HotkeyId, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_T);
-                return registered;
+                if (!regChange) regChange = RegisterHotKey(Handle, HotkeyId, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_T);
+                if (!regInfo) regInfo = RegisterHotKey(Handle, InfoHotkeyId, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_I);
+                return regChange && regInfo;
             }
-            UnregisterHotKey(Handle, HotkeyId);
-            registered = false;
+            if (regChange) { UnregisterHotKey(Handle, HotkeyId); regChange = false; }
+            if (regInfo) { UnregisterHotKey(Handle, InfoHotkeyId); regInfo = false; }
             return true;
         }
 
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg == WM_HOTKEY && m.WParam == (IntPtr)HotkeyId) onHotkey();
+            if (m.Msg == WM_HOTKEY)
+            {
+                if (m.WParam == (IntPtr)HotkeyId) onHotkey();
+                else if (m.WParam == (IntPtr)InfoHotkeyId) onInfoHotkey();
+            }
             base.WndProc(ref m);
         }
 
         public void Dispose()
         {
-            if (registered) { UnregisterHotKey(Handle, HotkeyId); registered = false; }
+            if (regChange) { UnregisterHotKey(Handle, HotkeyId); regChange = false; }
+            if (regInfo) { UnregisterHotKey(Handle, InfoHotkeyId); regInfo = false; }
             DestroyHandle();
         }
     }
