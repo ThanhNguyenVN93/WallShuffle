@@ -13,6 +13,29 @@ static class Native
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr FindWindow(string lpClassName, string? lpWindowName);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLong")]
+    static extern int SetWindowLong32(IntPtr hWnd, int nIndex, int dwNewLong);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtr")]
+    static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+    // Gắn owner của widget vào Desktop (Progman) để Win+D không thu nhỏ/ẩn mất nút "?".
+    public static void PinToDesktop(IntPtr hwnd)
+    {
+        try
+        {
+            var progman = FindWindow("Progman", null);
+            if (progman == IntPtr.Zero) return;
+            const int GWLP_HWNDPARENT = -8;
+            if (IntPtr.Size == 8) SetWindowLongPtr64(hwnd, GWLP_HWNDPARENT, progman);
+            else SetWindowLong32(hwnd, GWLP_HWNDPARENT, progman.ToInt32());
+        }
+        catch { }
+    }
+
     [DllImport("shell32.dll")]
     static extern int SHQueryUserNotificationState(out int pquns);
 

@@ -28,6 +28,7 @@ sealed class DesktopWidget : Form
         Size = new Size(36, 36);
         BackColor = Color.FromArgb(24, 24, 28);
         Opacity = 0.72;
+        TopMost = true;
         Cursor = Cursors.Hand;
         DoubleBuffered = true;
 
@@ -63,6 +64,15 @@ sealed class DesktopWidget : Form
     }
 
     protected override bool ShowWithoutActivation => true;
+
+    protected override void WndProc(ref Message m)
+    {
+        const int WM_SYSCOMMAND = 0x0112;
+        const int SC_MINIMIZE = 0xF020;
+        if (m.Msg == WM_SYSCOMMAND && ((int)m.WParam & 0xFFF0) == SC_MINIMIZE)
+            return;
+        base.WndProc(ref m);
+    }
 
     void OnDisplayChanged(object? s, EventArgs e)
     {
@@ -192,22 +202,23 @@ sealed class InfoPopup : Form
         TopMost = true;
         BackColor = Color.FromArgb(30, 30, 34);
         Opacity = 0.95;
-        Width = 320;
-        Padding = new Padding(12);
+        Width = 360;
+        Padding = new Padding(14);
 
         lblTitle = new Label
         {
             AutoSize = true,
-            MaximumSize = new Size(296, 0),
+            MaximumSize = new Size(332, 0),
             ForeColor = Color.White,
             Font = new Font("Segoe UI", 10f, FontStyle.Bold),
-            Location = new Point(12, 12)
+            Location = new Point(14, 14)
         };
         lblDesc = new Label
         {
             AutoSize = true,
-            MaximumSize = new Size(296, 0),
-            ForeColor = Color.FromArgb(200, 200, 205)
+            MaximumSize = new Size(332, 0),
+            ForeColor = Color.FromArgb(200, 200, 205),
+            Font = new Font("Segoe UI", 8.75f)
         };
 
         Button MakeBtn(string text, Action onClick)
@@ -216,12 +227,13 @@ sealed class InfoPopup : Form
             {
                 Text = text,
                 AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.FromArgb(52, 52, 58),
                 ForeColor = Color.White,
                 Font = new Font("Segoe UI", 8.5f),
                 Cursor = Cursors.Hand,
-                Padding = new Padding(4, 2, 4, 2),
+                Padding = new Padding(6, 3, 6, 3),
                 Margin = new Padding(0, 0, 6, 0)
             };
             b.FlatAppearance.BorderSize = 0;
@@ -237,9 +249,11 @@ sealed class InfoPopup : Form
         var row = new FlowLayoutPanel
         {
             AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = true,
-            MaximumSize = new Size(296, 0),
+            WrapContents = false,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty,
             BackColor = Color.Transparent
         };
         row.Controls.AddRange(new Control[] { btnNext, btnFav, btnBlock, btnLink });
@@ -260,6 +274,7 @@ sealed class InfoPopup : Form
 
     public void SetContent(string title, string desc, bool hasLink, bool canFav, bool canBlock)
     {
+        SuspendLayout();
         lblTitle.Text = title;
         lblDesc.Text = desc;
         lblDesc.Visible = !string.IsNullOrWhiteSpace(desc);
@@ -267,18 +282,25 @@ sealed class InfoPopup : Form
         btnFav.Visible = canFav;
         btnBlock.Visible = canBlock;
 
-        PerformLayout();
+        var titleSize = lblTitle.GetPreferredSize(new Size(332, 0));
+        lblTitle.SetBounds(14, 14, titleSize.Width, titleSize.Height);
+
         int y = lblTitle.Bottom + 6;
         if (lblDesc.Visible)
         {
-            lblDesc.Location = new Point(12, y);
-            y = lblDesc.Bottom + 10;
+            var descSize = lblDesc.GetPreferredSize(new Size(332, 0));
+            lblDesc.SetBounds(14, y, descSize.Width, descSize.Height);
+            y = lblDesc.Bottom + 12;
         }
-        else y += 4;
+        else y += 6;
 
         var row = Controls[2];
-        row.Location = new Point(12, y);
-        Height = row.Bottom + 12;
+        var rowSize = row.GetPreferredSize(new Size(332, 0));
+        int width = Math.Max(360, rowSize.Width + 28);
+        Width = width;
+        row.SetBounds(14, y, rowSize.Width, rowSize.Height);
+        Height = row.Bottom + 14;
+        ResumeLayout(true);
 
         using var path = new GraphicsPath();
         int r = 10;

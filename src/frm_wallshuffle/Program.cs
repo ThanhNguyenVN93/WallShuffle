@@ -135,6 +135,7 @@ static class Program
         menu.Items.Add(startup);
 
         menu.Items.Add("Mở thư mục ảnh", null, (_, _) => { Directory.CreateDirectory(Dir); System.Diagnostics.Process.Start("explorer.exe", Dir); });
+        menu.Items.Add("Giới thiệu", null, (_, _) => ShowAbout());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Thoát", null, (_, _) => { exiting = true; ExitCts.Cancel(); tray.Visible = false; timer.Stop(); Application.Exit(); });
 
@@ -224,6 +225,17 @@ static class Program
 
     static bool IsLowSpecMachine() =>
         Environment.ProcessorCount < 8 || GC.GetGCMemoryInfo().TotalAvailableMemoryBytes < 15L * 1024 * 1024 * 1024;
+
+    static void ShowAbout()
+    {
+        var arch = Environment.Is64BitProcess ? "x64" : "x86";
+        var msg = $"WallShuffle v{UpdateService.CurrentVersion} ({arch} / .NET {Environment.Version})\n"
+                + "Tác giả: ThanhNguyenVN93\n"
+                + "Nguồn ảnh: Bing, Picsum, NASA APOD, Wikimedia POTD, Yêu thích & Thư mục cá nhân\n"
+                + "Phím tắt đổi nhanh: Ctrl + Alt + T\n\n"
+                + "Bấm OK để đóng, hoặc mở GitHub từ mục Thông tin / Auto-Update.";
+        MessageBox.Show(msg, "Giới thiệu WallShuffle", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
 
     static bool ShouldSmartPause()
     {
