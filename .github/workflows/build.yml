@@ -50,23 +50,40 @@ jobs:
           echo "version=$ver" >> $env:GITHUB_OUTPUT
           echo "tag=v$ver" >> $env:GITHUB_OUTPUT
 
-      - name: Build
-        run: dotnet build frm_wallshuffle.slnx -c Release
+      - name: Build & SelfTest
+        run: |
+          dotnet build frm_wallshuffle.slnx -c Release
+          dotnet run --project src/WallShuffle.SelfTest -c Release
 
-      - name: Publish (single-file, framework-dependent, win-x64)
+      - name: Publish x64 (.NET 8) & x86 (Win7 SP1 / .NET 4.7.2)
         shell: pwsh
         run: |
           $ver = "${{ steps.version.outputs.version }}"
           dotnet publish src/frm_wallshuffle -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true "-p:Version=$ver" "-p:AssemblyVersion=$ver.0" "-p:FileVersion=$ver.0" -o publish
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          dotnet build src/WallShuffleWin7/WallShuffleWin7.csproj -c Release "-p:Version=$ver" "-p:AssemblyVersion=$ver.0" "-p:FileVersion=$ver.0"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Copy-Item "src/WallShuffleWin7/bin/Release/net472/WallShuffle.exe" "publish/WallShuffle-Win7-x86.exe" -Force
+          powershell -ExecutionPolicy Bypass -File build_win7_launcher.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
           Remove-Item publish/*.pdb -ErrorAction SilentlyContinue
-          (Get-FileHash publish/WallShuffle.exe -Algorithm SHA256).Hash.ToLower() + "  WallShuffle.exe" | Out-File publish/SHA256SUMS.txt -Encoding ascii
+          $files = @("WallShuffle.exe", "WallShuffle-Win7-x86.exe", "WallShuffle-Win7-Setup.bat")
+          $files | ForEach-Object {
+            (Get-FileHash "publish/$_" -Algorithm SHA256).Hash.ToLower() + "  $_"
+          } | Out-File publish/SHA256SUMS.txt -Encoding ascii
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: WallShuffle-win-x64
-          path: publish/WallShuffle.exe
+          name: WallShuffle-all
+          path: |
+            publish/WallShuffle.exe
+            publish/WallShuffle-Win7-x86.exe
+            publish/WallShuffle-Win7-Setup.bat
+            publish/SHA256SUMS.txt
 
       - name: Create release
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
@@ -75,4 +92,12 @@ jobs:
         shell: pwsh
         run: |
           $tag = "${{ steps.version.outputs.tag }}"
-          gh release create $tag publish/WallShuffle.exe publish/SHA256SUMS.txt --target "${{ github.sha }}" --title "WallShuffle $tag" --generate-notes --notes "Requires .NET 8 Desktop Runtime (x64)."
+          $notes = @"
+          ## WallShuffle $tag
+
+          ### Tải bản phù hợp với máy của bạn
+          - **`WallShuffle.exe`** (`.NET 8 x64` — Windows 10/11, yêu cầu .NET 8 Desktop Runtime x64).
+          - **`WallShuffle-Win7-x86.exe`** (`32-bit x86 / .NET Framework 4.7.2+` — nhẹ ~95 KB, chạy từ Windows 7 SP1 tới Windows 11).
+          - **`WallShuffle-Win7-Setup.bat`** (Dành cho máy **Windows 7 SP1** chưa có sẵn môi trường: tự động bật TLS 1.2, cài .NET 4.8 qua thư mục ẩn AppData rồi giải nén & chạy bản x86).
+          "@
+          gh release create $tag publish/WallShuffle.exe publish/WallShuffle-Win7-x86.exe publish/WallShuffle-Win7-Setup.bat publish/SHA256SUMS.txt --target "${{ github.sha }}" --title "WallShuffle $tag" --notes $notes
