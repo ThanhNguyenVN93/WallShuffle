@@ -1,4 +1,7 @@
 using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Win32;
 
@@ -8,7 +11,9 @@ namespace WallShuffle;
 static class Program
 {
     static readonly string[] Markets = { "en-US", "ja-JP", "de-DE", "fr-FR", "en-GB", "en-AU", "en-IN", "zh-CN", "pt-BR", "it-IT", "es-ES", "en-CA" };
-    static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(40) };
+    static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(40) };
+    const long MaxJsonBytes = 2L * 1024 * 1024;
+    const long MaxImageBytes = 50L * 1024 * 1024;
     static readonly string Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "WallShuffle");
     static readonly string FavDir = Path.Combine(Dir, "Favorites");
     static readonly string HistoryFile = Path.Combine(Dir, "seen.txt");
@@ -148,7 +153,7 @@ static class Program
         startup.Click += (_, _) => { SetStartup(!startup.Checked); startup.Checked = GetStartup(); };
         menu.Items.Add(startup);
 
-        menu.Items.Add("Mở thư mục ảnh", null, (_, _) => { Directory.CreateDirectory(Dir); System.Diagnostics.Process.Start("explorer.exe", Dir); });
+        menu.Items.Add("Mở thư mục ảnh", null, (_, _) => { Directory.CreateDirectory(Dir); System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", $"\"{Dir}\"") { UseShellExecute = false }); });
         menu.Items.Add("Giới thiệu", null, (_, _) => ShowAbout());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Thoát", null, (_, _) => { exiting = true; ExitCts.Cancel(); tray.Visible = false; timer.Stop(); Application.Exit(); });
@@ -310,7 +315,80 @@ static class Program
         try { if (i != null) { Directory.CreateDirectory(Dir); File.WriteAllText(InfoFile, JsonSerializer.Serialize(i)); } } catch { }
     }
     static string Trunc(string? t, int n) => string.IsNullOrEmpty(t) ? "" : (t.Length <= n ? t : t[..(n - 1)] + "…");
-    static bool IsHttpUrl(string? url) => Uri.TryCreate(url, UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttp || u.Scheme == Uri.UriSchemeHttps);
+    static bool IsHttpUrl(string? url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var u) && string.IsNullOrEmpty(u.UserInfo) && (u.Scheme == Uri.UriSchemeHttp || u.Scheme == Uri.UriSchemeHttps);
+
+    static bool IsSafeDownloadUrl(string? url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var u)) return false;
+        if (u.Scheme != Uri.UriSchemeHttps || !u.IsDefaultPort || !string.IsNullOrEmpty(u.UserInfo)) return false;
+        var host = u.Host;
+        if (string.IsNullOrEmpty(host)
+            || host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".local", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".internal", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (IPAddress.TryParse(host, out var ip))
+        {
+            if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+            if (IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any)) return false;
+            if (ip.AddressFamily == AddressFamily.InterNetwork)
+            {
+                var b = ip.GetAddressBytes();
+                if (b[0] == 10 || b[0] == 127 || b[0] == 0
+                    || (b[0] == 172 && b[1] >= 16 && b[1] <= 31)
+                    || (b[0] == 192 && b[1] == 168)
+                    || (b[0] == 169 && b[1] == 254))
+                    return false;
+            }
+            else if (ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6Multicast || ip.IsIPv6UniqueLocal)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static async Task<byte[]> DownloadBytesAsync(string url, long maxBytes, Action<System.Net.Http.Headers.HttpResponseHeaders>? onHeaders = null)
+    {
+        var currentUrl = url;
+        for (int hop = 0; hop <= 5; hop++)
+        {
+            if (!IsSafeDownloadUrl(currentUrl))
+                throw new InvalidOperationException("Blocked untrusted download URL.");
+            using var req = new HttpRequestMessage(HttpMethod.Get, currentUrl);
+            using var res = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ExitCts.Token);
+            int code = (int)res.StatusCode;
+            if (code is 301 or 302 or 303 or 307 or 308 && res.Headers.Location != null)
+            {
+                var next = res.Headers.Location.IsAbsoluteUri ? res.Headers.Location : new Uri(new Uri(currentUrl), res.Headers.Location);
+                currentUrl = next.AbsoluteUri;
+                continue;
+            }
+            res.EnsureSuccessStatusCode();
+            if (res.Content.Headers.ContentLength is long len && (len < 0 || len > maxBytes))
+                throw new InvalidOperationException("Downloaded content exceeds maximum size.");
+            onHeaders?.Invoke(res.Headers);
+            using var stream = await res.Content.ReadAsStreamAsync(ExitCts.Token);
+            using var ms = new MemoryStream();
+            var buf = new byte[81920];
+            int read;
+            while ((read = await stream.ReadAsync(buf, ExitCts.Token)) > 0)
+            {
+                if (ms.Length + read > maxBytes)
+                    throw new InvalidOperationException("Downloaded content exceeds maximum size.");
+                ms.Write(buf, 0, read);
+            }
+            return ms.ToArray();
+        }
+        throw new InvalidOperationException("Too many redirects.");
+    }
+
+    static async Task<string> DownloadStringAsync(string url, long maxBytes = MaxJsonBytes) =>
+        Encoding.UTF8.GetString(await DownloadBytesAsync(url, maxBytes));
+
+    static bool IsValidPicsumId(string? id) =>
+        !string.IsNullOrEmpty(id) && id.Length <= 32 && id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
 
     static void ShowInfoPopup()
     {
@@ -351,7 +429,7 @@ static class Program
             if (!string.IsNullOrEmpty(current.Id))
                 File.AppendAllText(BlockedFile, current.Id + Environment.NewLine);
             if (current.File != null && File.Exists(current.File) &&
-                string.Equals(Path.GetDirectoryName(current.File), Dir, StringComparison.OrdinalIgnoreCase))
+                string.Equals(Path.GetDirectoryName(Path.GetFullPath(current.File)), Path.GetFullPath(Dir), StringComparison.OrdinalIgnoreCase))
                 try { File.Delete(current.File); } catch { }
         }
         catch { }
@@ -486,8 +564,7 @@ static class Program
 
     static string SanitizeId(string raw)
     {
-        var invalid = Path.GetInvalidFileNameChars();
-        var cleaned = new string(raw.Where(c => !invalid.Contains(c)).ToArray());
+        var cleaned = new string(raw.Where(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_').Take(80).ToArray());
         return string.IsNullOrWhiteSpace(cleaned) ? ((uint)raw.GetHashCode()).ToString() : cleaned;
     }
 
@@ -510,17 +587,19 @@ static class Program
                 var list = new List<(string id, string url, string title, string desc, string link)>();
                 try
                 {
-                    var json = await Http.GetStringAsync($"https://www.bing.com/HPImageArchive.aspx?format=js&idx={Random.Shared.Next(0, 8)}&n=8&mkt={mkt}&uhd=1&uhdwidth={w}&uhdheight={h}");
+                    var json = await DownloadStringAsync($"https://www.bing.com/HPImageArchive.aspx?format=js&idx={Random.Shared.Next(0, 8)}&n=8&mkt={mkt}&uhd=1&uhdwidth={w}&uhdheight={h}");
                     using var doc = JsonDocument.Parse(json);
                     foreach (var im in doc.RootElement.GetProperty("images").EnumerateArray())
                     {
                         if (!im.TryGetProperty("urlbase", out var ub)) continue;
                         var urlbase = ub.GetString();
                         if (string.IsNullOrEmpty(urlbase) || !urlbase.StartsWith('/')) continue;
+                        var imgUrl = "https://www.bing.com" + urlbase + $"_UHD.jpg&w={w}&h={h}&rs=1&c=4";
+                        if (!Uri.TryCreate(imgUrl, UriKind.Absolute, out var bingUri) || !bingUri.Host.Equals("www.bing.com", StringComparison.OrdinalIgnoreCase)) continue;
                         var part = urlbase.Contains("OHR.") ? urlbase.Split("OHR.").Last().Split('_')[0] : urlbase;
                         var id = SanitizeId(part);
                         string Str(string n) => im.TryGetProperty(n, out var v) ? v.GetString() ?? "" : "";
-                        list.Add((id, "https://www.bing.com" + urlbase + $"_UHD.jpg&w={w}&h={h}&rs=1&c=4", Str("title"), Str("copyright"), Str("copyrightlink")));
+                        list.Add((id, imgUrl, Str("title"), Str("copyright"), Str("copyrightlink")));
                     }
                 }
                 catch { }
@@ -550,7 +629,7 @@ static class Program
         {
             try
             {
-                var bytes = await Http.GetByteArrayAsync(pick.url);
+                var bytes = await DownloadBytesAsync(pick.url, MaxImageBytes);
                 if (!await SaveImageAsync(path, bytes)) return (null, null);
             }
             catch { return (null, null); }
@@ -580,12 +659,18 @@ static class Program
         {
             try
             {
-                using var res = await Http.GetAsync($"https://picsum.photos/{w}/{h}.jpg?random={Random.Shared.Next()}");
-                res.EnsureSuccessStatusCode();
-                string? picId = res.Headers.TryGetValues("picsum-id", out var ids) ? ids.FirstOrDefault() : null;
+                string? picId = null;
+                var bytes = await DownloadBytesAsync(
+                    $"https://picsum.photos/{w}/{h}.jpg?random={Random.Shared.Next()}",
+                    MaxImageBytes,
+                    headers =>
+                    {
+                        if (headers.TryGetValues("picsum-id", out var ids))
+                            picId = ids.FirstOrDefault();
+                    });
+                if (!IsValidPicsumId(picId)) picId = null;
                 if (picId != null && blocked.Contains("picsum:" + picId)) continue;
 
-                var bytes = await res.Content.ReadAsByteArrayAsync();
                 var path = Path.Combine(Dir, $"picsum_{DateTime.Now:yyyyMMdd_HHmmss_fff}_{Random.Shared.Next(100, 999)}.jpg");
                 if (!await SaveImageAsync(path, bytes)) return (null, null);
 
@@ -594,7 +679,7 @@ static class Program
                 {
                     try
                     {
-                        using var doc = JsonDocument.Parse(await Http.GetStringAsync($"https://picsum.photos/id/{picId}/info"));
+                        using var doc = JsonDocument.Parse(await DownloadStringAsync($"https://picsum.photos/id/{picId}/info"));
                         var author = doc.RootElement.GetProperty("author").GetString() ?? "";
                         var url = doc.RootElement.GetProperty("url").GetString();
                         info = new Info("Ảnh ngẫu nhiên (Picsum)", "© " + author + " (Unsplash)", IsHttpUrl(url) ? url! : "https://picsum.photos", "picsum:" + picId, path);
@@ -613,7 +698,7 @@ static class Program
     {
         try
         {
-            var json = await Http.GetStringAsync("https://api.nasa.gov/planetary/apod?api_key=DEMO_KEY&count=5");
+            var json = await DownloadStringAsync("https://api.nasa.gov/planetary/apod?api_key=DEMO_KEY&count=5");
             using var doc = JsonDocument.Parse(json);
             var items = new List<(string date, string title, string desc, string imgUrl)>();
             foreach (var el in doc.RootElement.EnumerateArray())
@@ -623,14 +708,14 @@ static class Program
                 if (string.IsNullOrEmpty(date) || blocked.Contains("nasa:" + date)) continue;
                 var imgUrl = (el.TryGetProperty("hdurl", out var hd) ? hd.GetString() : null)
                           ?? (el.TryGetProperty("url", out var u) ? u.GetString() : null);
-                if (!IsHttpUrl(imgUrl)) continue;
+                if (!IsSafeDownloadUrl(imgUrl)) continue;
                 var title = el.TryGetProperty("title", out var t) ? t.GetString() ?? "NASA APOD" : "NASA APOD";
                 var copy = el.TryGetProperty("copyright", out var c) ? "© " + c.GetString() : "NASA APOD";
                 items.Add((date, title, copy, imgUrl!));
             }
             if (items.Count == 0) return (null, null);
             var pick = items[Random.Shared.Next(items.Count)];
-            var bytes = await Http.GetByteArrayAsync(pick.imgUrl);
+            var bytes = await DownloadBytesAsync(pick.imgUrl, MaxImageBytes);
             var ext = DetectImageExt(bytes);
             if (ext == null) return (null, null);
             var path = Path.Combine(Dir, $"nasa_{SanitizeId(pick.date)}{ext}");
@@ -653,15 +738,15 @@ static class Program
                 var dateKey = dt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
                 if (blocked.Contains("wiki:" + dateKey)) continue;
 
-                var json = await Http.GetStringAsync($"https://api.wikimedia.org/feed/v1/wikipedia/en/featured/{dt.ToString("yyyy'/'MM'/'dd", CultureInfo.InvariantCulture)}");
+                var json = await DownloadStringAsync($"https://api.wikimedia.org/feed/v1/wikipedia/en/featured/{dt.ToString("yyyy'/'MM'/'dd", CultureInfo.InvariantCulture)}");
                 using var doc = JsonDocument.Parse(json);
                 if (!doc.RootElement.TryGetProperty("image", out var img)) continue;
                 var imgUrl = img.TryGetProperty("image", out var full) && full.TryGetProperty("source", out var src) ? src.GetString() : null;
-                if (!IsHttpUrl(imgUrl)) continue;
+                if (!IsSafeDownloadUrl(imgUrl)) continue;
 
                 var title = img.TryGetProperty("title", out var t) ? t.GetString() ?? "Wikimedia POTD" : "Wikimedia POTD";
                 var desc = img.TryGetProperty("description", out var d) && d.TryGetProperty("text", out var txt) ? txt.GetString() ?? "" : "";
-                var bytes = await Http.GetByteArrayAsync(imgUrl!);
+                var bytes = await DownloadBytesAsync(imgUrl!, MaxImageBytes);
                 var ext = DetectImageExt(bytes);
                 if (ext == null) continue;
 

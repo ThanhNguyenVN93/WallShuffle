@@ -100,9 +100,10 @@ static class UpdateService
 
     public static bool IsTrustedUrl(Uri uri, bool allowInsecureLocalhost = false)
     {
+        if (!string.IsNullOrEmpty(uri.UserInfo)) return false;
         if (uri.Scheme == Uri.UriSchemeHttp)
             return allowInsecureLocalhost && (uri.Host is "127.0.0.1" or "localhost");
-        if (uri.Scheme != Uri.UriSchemeHttps) return false;
+        if (uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort) return false;
         var host = uri.Host;
         return host.Equals("api.github.com", StringComparison.OrdinalIgnoreCase)
             || host.Equals("github.com", StringComparison.OrdinalIgnoreCase)
@@ -131,7 +132,7 @@ static class UpdateService
                 continue;
             }
             res.EnsureSuccessStatusCode();
-            if (res.Content.Headers.ContentLength is long len && len > maxBytes)
+            if (res.Content.Headers.ContentLength is long len && (len < 0 || len > maxBytes))
                 throw new InvalidOperationException("Update asset exceeds maximum size.");
 
             using var stream = await res.Content.ReadAsStreamAsync(token);

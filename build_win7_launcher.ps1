@@ -35,7 +35,8 @@ if "%NEED_ADMIN%"=="0" goto :RUN_APP
 net session >nul 2>&1
 if %errorlevel% NEQ 0 (
     echo [*] Can quyen Administrator de bat TLS 1.2 va cai .NET Framework 4.8...
-    powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -Verb RunAs" >nul 2>&1
+    set "WS_SELF=%~f0"
+    powershell -NoProfile -Command "Start-Process -FilePath $env:WS_SELF -Verb RunAs" >nul 2>&1
     if %errorlevel% NEQ 0 (
         echo [!] Khong xin duoc quyen Administrator (UAC bi tu choi).
         pause
@@ -76,13 +77,22 @@ if exist "%~dp0ndp48-x86-x64-allos-enu.exe" (
     echo [*] Dang tai .NET Framework 4.8 Web Installer vao thu muc an AppData...
     bitsadmin /transfer "DotNet48" /download /priority high "https://go.microsoft.com/fwlink/?LinkId=2088631" "%INST%" >nul 2>&1
     if not exist "%INST%" (
-        powershell -NoProfile -Command "try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]3072 } catch {}; (New-Object Net.WebClient).DownloadFile('https://go.microsoft.com/fwlink/?LinkId=2088631', '%INST%')"
+        powershell -NoProfile -Command "try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]3072 } catch {}; (New-Object Net.WebClient).DownloadFile('https://go.microsoft.com/fwlink/?LinkId=2088631', $env:INST)"
     )
 )
 
 if not exist "%INST%" (
     echo [!] Khong tim thay hoac khong tai duoc bo cai .NET 4.8.
     echo     Hay chep file ndp48-x86-x64-allos-enu.exe vao cung thu muc voi file .bat nay.
+    pause
+    exit /b 1
+)
+
+echo [*] Dang kiem tra chu ky so Microsoft cua bo cai .NET 4.8...
+powershell -NoProfile -Command "$ErrorActionPreference = 'Stop'; $s = Get-AuthenticodeSignature -LiteralPath $env:INST; if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { exit 1 }" >nul 2>&1
+if %errorlevel% NEQ 0 (
+    echo [!] Bo cai .NET 4.8 khong hop le hoac khong co chu ky so Microsoft! Huy cai dat.
+    del /q "%INST%" >nul 2>&1
     pause
     exit /b 1
 )
@@ -120,8 +130,9 @@ if not exist "%APP_DIR%" mkdir "%APP_DIR%"
 if exist "%APP_EXE%" goto :LAUNCH_APP
 
 echo [*] Dang giai nen WallShuffle...
-set "B64_TMP=%TEMP%\ws_b64_%RANDOM%.tmp"
-powershell -NoProfile -Command "$lines = Get-Content -LiteralPath '%~f0'; $i = [Array]::IndexOf($lines, '-----BEGIN CERTIFICATE-----'); $j = [Array]::IndexOf($lines, '-----END CERTIFICATE-----'); if ($i -ge 0 -and $j -gt $i) { Set-Content -LiteralPath '%B64_TMP%' -Value $lines[$i..$j] -Encoding Ascii }"
+set "WS_SELF=%~f0"
+set "B64_TMP=%APP_DIR%\ws_b64_%RANDOM%.tmp"
+powershell -NoProfile -Command "$lines = Get-Content -LiteralPath $env:WS_SELF; $i = [Array]::IndexOf($lines, '-----BEGIN CERTIFICATE-----'); $j = [Array]::IndexOf($lines, '-----END CERTIFICATE-----'); if ($i -ge 0 -and $j -gt $i) { Set-Content -LiteralPath $env:B64_TMP -Value $lines[$i..$j] -Encoding Ascii }"
 certutil -f -decode "%B64_TMP%" "%APP_EXE%" >nul 2>&1
 del /q "%B64_TMP%" >nul 2>&1
 

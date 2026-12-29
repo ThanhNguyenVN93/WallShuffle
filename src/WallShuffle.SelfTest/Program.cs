@@ -61,6 +61,8 @@ Assert(UpdateService.IsTrustedUrl(new Uri("https://github.com/a/b")), "allow git
 Assert(UpdateService.IsTrustedUrl(new Uri("https://objects.githubusercontent.com/a/b")), "allow githubusercontent https");
 Assert(!UpdateService.IsTrustedUrl(new Uri("http://github.com/a/b")), "block http downgrade");
 Assert(!UpdateService.IsTrustedUrl(new Uri("https://evil.com/a/b")), "block non-github host");
+Assert(!UpdateService.IsTrustedUrl(new Uri("https://user@github.com/a/b")), "block userinfo in url");
+Assert(!UpdateService.IsTrustedUrl(new Uri("https://github.com:8443/a/b")), "block non-default port");
 
 // 5. DownloadTrustedBytesAsync (redirect blocking, size cap, valid fetch)
 using var listener = new TcpListener(IPAddress.Loopback, 0);
